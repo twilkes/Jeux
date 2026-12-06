@@ -3,6 +3,10 @@
 /*
 !/.gitignore
 !/README.md
+# Réglages Claude partagés (active le plugin developpement) ; les réglages personnels restent exclus
+!/.claude/
+/.claude/*
+!/.claude/settings.json
 !/Vlad Tepes Dracula/
 /Vlad Tepes Dracula/*
 !/Vlad Tepes Dracula/moteur/
