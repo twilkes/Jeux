@@ -1,7 +1,6 @@
 # Planning — Jeux
 
-Format (règle `methode.md`) : un chantier = objectif + étapes. Statut : `[ ]` à faire, `[~]` en cours,
-`[x]` fait (hash du commit). Une étape faite n'est pas reprise.
+Format : règle `methode.md`.
 Rappel : jamais de fichiers du jeu original ni de code décompilé dans le dépôt (liste blanche `.gitignore`).
 
 ## Vlad Tepes Dracula — moteur libre (Python + pygame)
