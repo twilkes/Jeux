@@ -3,6 +3,8 @@
 /*
 !/.gitignore
 !/README.md
+!/PLANNING.md
+!/JOURNAL.md
 # Réglages Claude partagés (active le plugin developpement) ; les réglages personnels restent exclus
 !/.claude/
 /.claude/*
