@@ -38,6 +38,7 @@ CURSEURS = dict({'normal': ((0xf0, 0xe60, 39, 39), (0, 0)), 'choisir': ((0xf0, 0
 FILTRES_TUILES = {'net': 'nettes', 'epx': 'EPX', 'bicubique': 'bicubiques', 'xbr': 'xBR'}  # touche T en mode xbr
 MINI = 16  # position de la mini-carte (comme l'original : (16, 16), dans le cadre de pierre du panneau de BATTLE.ART)
 CADRE_MINI = (0, 0xe60, 156, 156)  # haut du panneau de gauche de l'original : cadre de pierre, mini-carte posée dans le creux
+POCHE = 64  # zone connexe plus petite (en cases) = poche fermée : on n'y pose ni n'y envoie d'unité
 COULEUR_PROJ = {1: (60, 40, 20), 6: (110, 100, 90), 7: (20, 20, 20)}
 
 
@@ -236,6 +237,8 @@ class Graphismes:
                     self.verrou.wait()
                 cle = self.urgent.pop() if self.urgent else self.fond.pop(0)
                 mode = self.mode
+            if not pygame.display.get_init():  # le jeu se ferme (pygame.quit) : on s'arrête sans message d'erreur
+                return
             genre, c, f = cle
             try:
                 if genre == 't':
@@ -361,8 +364,16 @@ class Carte:
                             z[j] = n
                             pile.append(j)
             self._zones = z
+            self._tailles = [0] * (n + 1)
+            for v in z:
+                self._tailles[v] += 1
         x, y = c
         return self._zones[y * 256 + x] if 0 <= x < 256 and 0 <= y < 256 else 0
+
+    def taille_zone(self, c):
+        """Nombre de cases de la zone connexe d'une case (0 si bloquée)."""
+        z = self.zone(c)
+        return self._tailles[z] if z else 0
 
     def sur_tour(self, c):
         return 0 <= c[0] < 256 and 0 <= c[1] < 256 and bool(self.drapeaux[c[1] * 256 + c[0]] & batiments.TOUR)
@@ -562,6 +573,7 @@ class Jeu:
         self.police = pygame.font.Font(None, 20 * Z)
         self.grande = pygame.font.Font(None, 48 * Z)
         self.voir_obstacles = False
+        self.voir_minicarte = True  # touche M
         self.conseil, self.comte_bataille, self.origine, self.types_joueur = None, None, None, None
         if comte is None:  # partie complète : on commence au conseil
             self.conseil = Conseil(source)
@@ -707,7 +719,7 @@ class Jeu:
                     tours.append((cx, cy))
                     vues.update((cx + i, cy + j) for i in range(-2, 3) for j in range(-2, 3))
         # cour intérieure : cases libres reliées au centre du fort, sans sortir du rectangle
-        depart = next((c for c in self.cases_libres(((x0 + x1) // 2, (y0 + y1) // 2), 40, 1) if dedans(c)), None)
+        depart = next((c for c in self.cases_libres(((x0 + x1) // 2, (y0 + y1) // 2), 40, 1, poches=True) if dedans(c)), None)
         cour, pile = set(), [depart] if depart else []
         while pile:
             c = pile.pop()
@@ -785,7 +797,7 @@ class Jeu:
         if suite:
             self.lancer(suite)
 
-    def cases_libres(self, centre, n, ecart):
+    def cases_libres(self, centre, n, ecart, poches=False):
         res = []
         for r in range(0, 120):
             for dy in range(-r, r + 1):
@@ -793,14 +805,15 @@ class Jeu:
                     if max(abs(dx), abs(dy)) != r:
                         continue
                     c = (centre[0] + dx * ecart, centre[1] + dy * ecart)
-                    if self.carte.libre(*c) and c not in res:
+                    # pas de case dans une poche fermée (recoin entre deux murs) : l'unité y resterait coincée
+                    if self.carte.libre(*c) and c not in res and (poches or self.carte.taille_zone(c) >= POCHE):
                         res.append(c)
                         if len(res) == n:
                             return res
         return res
 
     def case_libre_pres(self, c):
-        r = self.cases_libres(c, 1, 1)
+        r = self.cases_libres(c, 1, 1, poches=True)
         return r[0] if r else None
 
     def approche(self, u, cible, portee):
@@ -950,6 +963,9 @@ class Jeu:
                 tx, ty = min(tuiles, key=lambda t: abs(2 * (f.X + t[0]) - u.case[0]) + abs(2 * (f.Y + t[1]) - u.case[1]))
                 return CibleMur(f, tx, ty)
         vivants = [v for v in self.unites if v.camp == 0 and not v.mort]
+        # d'abord les défenseurs qu'on peut rejoindre (pas l'archer perché sur une tour : l'assaillant resterait planté)
+        zone = self.carte.zone(u.case)
+        vivants = [v for v in vivants if self.carte.zone(v.case) == zone] or vivants
         if vivants:
             return min(vivants, key=lambda v: u.distance(v))
         return None
@@ -988,7 +1004,7 @@ class Jeu:
             choisies = siege
         else:
             cible = self.ecran_vers_case(pos)
-            for u, c in zip(choisies, self.cases_libres(cible, len(choisies), 2)):
+            for u, c in zip(choisies, self.cases_libres(cible, len(choisies), 2, poches=True)):
                 u.ordonner(self.carte, c)
         voix = self.st['sons'].get('voix_type%d' % choisies[0].type)
         if voix:

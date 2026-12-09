@@ -528,6 +528,8 @@ class Conseil:
         self.texte_cadre('\n'.join(lignes), (ox + 56, y - 5, ox + 240, oy + 266), self.petite.autre(13))
         if self.proprio[c] == 0:
             aide = 'Onglets Entraînement et Constructions pour renforcer ce comté.'
+        elif self.mission:  # mission de départ : un clic n'importe où sur la carte lance l'assaut de Fagaras
+            aide = 'Cliquez sur la carte pour lancer l\'assaut de Fagaras.'
         else:
             aide = 'Cliquez pour attaquer.' if self.attaquable(c) else 'Hors de portée : il faut un comté voisin.'
         self.texte_cadre(aide, (ox + 56, oy + 271, ox + 240, oy + 336), self.petite.autre(13), centre_v=True)
