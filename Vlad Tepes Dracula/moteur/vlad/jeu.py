@@ -577,6 +577,8 @@ class Unite:
 
 
 class Jeu:
+    auto = False  # modes --test / --simuler : l'armée du joueur attaque toute seule, comme un assaillant de l'ordinateur
+
     def __init__(self, source, comte, lissage=None, dossier_hd=None, plein_ecran=False, graine=None):
         pygame.init()
         self.hasard = random.Random(graine)  # tout le hasard de la partie (jamais le module random global)
@@ -970,7 +972,8 @@ class Jeu:
             vue = stat(self.st, 'vue', u.type, u.niveau) * 2 + (6 if self.carte.sur_tour(u.case) else 2)  # bonus des tours
             proches = [(d, i, v) for i, v, d in ((i, v, u.distance(v)) for i, v in enumerate(self.unites)
                                                   if v.camp != u.camp and not v.mort) if d <= vue]
-            if self.defense and u.camp == 1 and (u.type in (5, 6, 7) or not proches):
+            assaillant = (u.camp == 1 and self.defense) or (u.camp == 0 and self.auto)
+            if assaillant and (u.type in (5, 6, 7) or not proches):
                 cible = self.cible_assaillant(u)  # les assaillants vont au fort : armes de siège sur la porte
                 if cible is not None:
                     u.cible = cible
@@ -981,15 +984,18 @@ class Jeu:
     def cible_assaillant(self, u):
         """Assaillant sans ennemi en vue : la porte (ou un mur) pour une arme de siège, sinon le défenseur le plus proche."""
         f = self.fort
+        defenseur = 1 - u.camp
+        if f is not None and f.camp != defenseur:
+            f = None  # le fort n'est pas celui du camp attaqué : rien à enfoncer
         if u.type in (5, 6, 7) and f is not None:
             tuiles = [t for t in f.portes if f.pv.get(t, 0) > 0]
             if not tuiles and not any(self.carte.zone(v.case) == self.carte.zone(u.case)
-                                      for v in self.unites if v.camp == 0 and not v.mort):
+                                      for v in self.unites if v.camp == defenseur and not v.mort):
                 tuiles = [t for t, p in f.pv.items() if p > 0]  # porte tombée mais défenseurs encore hors d'atteinte
             if tuiles:
                 tx, ty = min(tuiles, key=lambda t: abs(2 * (f.X + t[0]) - u.case[0]) + abs(2 * (f.Y + t[1]) - u.case[1]))
                 return CibleMur(f, tx, ty)
-        vivants = [v for v in self.unites if v.camp == 0 and not v.mort]
+        vivants = [v for v in self.unites if v.camp == defenseur and not v.mort]
         # d'abord les défenseurs qu'on peut rejoindre (pas l'archer perché sur une tour : l'assaillant resterait planté)
         zone = self.carte.zone(u.case)
         vivants = [v for v in vivants if self.carte.zone(v.case) == zone] or vivants
@@ -1407,11 +1413,9 @@ class Jeu:
                 self.message = 'Défaite...'
 
     def attaque_generale(self):
-        """Toutes les unités du joueur attaquent le premier ennemi (modes --test et --simuler)."""
-        ennemis = [u for u in self.unites if u.camp == 1]
-        for u in self.unites:
-            if u.camp == 0 and ennemis:
-                u.cible = ennemis[0]
+        """Modes --test et --simuler : l'armée du joueur attaque seule (armes de siège sur la porte, les autres
+        vers l'ennemi le plus proche qu'elles peuvent rejoindre)."""
+        self.auto = True
 
     def simuler(self, pas_max):
         """Joue la bataille sans rien afficher jusqu'à la fin (ou pas_max pas) ; renvoie un bilan."""

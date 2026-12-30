@@ -91,3 +91,19 @@ def test_affichage_interpole(bataille):
     assert u.position(0.0) == (100.0, 0.0)
     assert u.position(0.5) == (105.0, 0.0)
     assert u.position(1.0) == (110.0, 0.0)
+
+
+def test_attaque_generale_ignore_l_ennemi_inaccessible(bataille):
+    """Un ennemi enfermé (archer sur une tour) ne bloque pas l'attaque : on va vers celui qu'on peut rejoindre."""
+    bloque = bytearray(65536)
+    for x in range(118, 123):
+        for y in range(58, 63):
+            if x in (118, 122) or y in (58, 62):
+                bloque[y * 256 + x] = 1
+    j = bataille([(0, 60, 60), (0, 60, 62), (3, 62, 60)], [(1, 120, 60), (0, 100, 80)],
+                 carte=J.Carte.depuis_grille(bloque))
+    j.attaque_generale()
+    j.simuler(20 * 60 * 3)
+    enferme, libre = j.unites[3], j.unites[4]
+    assert libre.mort
+    assert not enferme.mort  # inaccessible au corps à corps : la bataille reste inachevée, sans blocage

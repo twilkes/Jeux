@@ -132,7 +132,7 @@ class Conseil:
         etat['chantiers'] = {'batiments': ch.batiments, 'chantier': ch.chantier}
         etat['hasard'] = self.hasard.getstate()
         with open(chemin, 'wb') as f:
-            pickle.dump({'version': 1, 'etat': etat}, f)
+            pickle.dump({'version': 1, 'etat': etat}, f, protocol=3)  # protocole 3 : lisible par tout Python 3
         self.message = 'Partie sauvegardée (semaine %d, %d). F9 pour la recharger.' % (self.semaine, self.annee)
 
     def charger_partie(self, chemin=None):
@@ -140,8 +140,12 @@ class Conseil:
         if not os.path.exists(chemin):
             self.message = 'Aucune sauvegarde trouvée (F5 pour sauvegarder).'
             return False
-        with open(chemin, 'rb') as f:  # fichier écrit par sauver() sur ce même PC
-            etat = pickle.load(f)['etat']
+        try:
+            with open(chemin, 'rb') as f:  # fichier écrit par sauver() sur ce même PC
+                etat = pickle.load(f)['etat']
+        except Exception as e:  # sauvegarde illisible (autre version de Python, fichier abîmé) : on le dit sans planter
+            self.message = 'Sauvegarde illisible (%s). Refaites F5 pour en créer une nouvelle.' % e
+            return False
         for k in self.ETAT:
             if k in etat:  # une sauvegarde plus ancienne peut ne pas tout contenir
                 setattr(self, k, etat[k])
