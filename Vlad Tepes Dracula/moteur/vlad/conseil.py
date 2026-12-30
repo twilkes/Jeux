@@ -49,7 +49,8 @@ def rect(r):
 
 
 class Conseil:
-    def __init__(self, source):
+    def __init__(self, source, graine=None):
+        self.hasard = random.Random(graine)  # hasard de la campagne (sauvegardé avec la partie)
         w, h, px, pal = donnees.lire_pcx(source.lire('ART/COUNCIL.ART'))
         brut = pygame.image.frombuffer(bytes(px), (w, h), 'P')
         brut.set_palette([tuple(pal[i * 3:i * 3 + 3]) for i in range(256)])
@@ -86,7 +87,7 @@ class Conseil:
         self.ordres = {c: [] for c in range(12)}  # par unité : None, 'sel' (choisie) ou comté de destination
         self.assauts, self.assaut = [], None  # batailles de la semaine : assauts du joueur puis attaques ennemies
         pts = dep['points_initiaux']  # FUN_004152d0 : 100 à 179 points, Rasova 400 ; Fagaras : 3 fantassins et 1 chevalier
-        self.garnisons = {c: self.recruter_garnison(c, points=pts.get(str(c), random.randrange(*pts['autre'])))
+        self.garnisons = {c: self.recruter_garnison(c, points=pts.get(str(c), self.hasard.randrange(*pts['autre'])))
                           for c in range(12)}
         self.garnisons[dep['comte_joueur']] = list(dep['garnison_mission'])
         self.brouillards = {}  # comté -> tuiles 128x128 : 2 jamais vue, 1 explorée, 0 vue (grille 0x7574b8 du jeu)
@@ -129,8 +130,9 @@ class Conseil:
         ch = self.chantiers
         etat = {k: getattr(self, k) for k in self.ETAT}
         etat['chantiers'] = {'batiments': ch.batiments, 'chantier': ch.chantier}
+        etat['hasard'] = self.hasard.getstate()
         with open(chemin, 'wb') as f:
-            pickle.dump({'version': 1, 'etat': etat}, f)
+            pickle.dump({'version': 1, 'etat': etat}, f, protocol=3)  # protocole 3 : lisible par tout Python 3
         self.message = 'Partie sauvegardée (semaine %d, %d). F9 pour la recharger.' % (self.semaine, self.annee)
 
     def charger_partie(self, chemin=None):
@@ -138,13 +140,19 @@ class Conseil:
         if not os.path.exists(chemin):
             self.message = 'Aucune sauvegarde trouvée (F5 pour sauvegarder).'
             return False
-        with open(chemin, 'rb') as f:  # fichier écrit par sauver() sur ce même PC
-            etat = pickle.load(f)['etat']
+        try:
+            with open(chemin, 'rb') as f:  # fichier écrit par sauver() sur ce même PC
+                etat = pickle.load(f)['etat']
+        except Exception as e:  # sauvegarde illisible (autre version de Python, fichier abîmé) : on le dit sans planter
+            self.message = 'Sauvegarde illisible (%s). Refaites F5 pour en créer une nouvelle.' % e
+            return False
         for k in self.ETAT:
             if k in etat:  # une sauvegarde plus ancienne peut ne pas tout contenir
                 setattr(self, k, etat[k])
         self.chantiers.batiments = etat['chantiers']['batiments']
         self.chantiers.chantier = etat['chantiers']['chantier']
+        if 'hasard' in etat:  # absent des sauvegardes d'avant le 30/12/2026
+            self.hasard.setstate(etat['hasard'])
         self.assauts, self.assaut = [], None
         self.message = 'Partie chargée : semaine %d de l\'an %d.' % (self.semaine, self.annee)
         return True
@@ -269,11 +277,11 @@ class Conseil:
         for c in range(12):
             for t in self.armees[c]:
                 self.ressources[2] -= eco['entretien'].get(str(t), 1)
-                if self.ressources[2] <= 0 and random.randrange(100) < 50:
+                if self.ressources[2] <= 0 and self.hasard.randrange(100) < 50:
                     self.ressources[2] = max(self.ressources[2], 0)
                     camps = [k for k in range(12) if self.armees[k]]
-                    k = random.choice(camps)
-                    self.armees[k].pop(random.randrange(len(self.armees[k])))
+                    k = self.hasard.choice(camps)
+                    self.armees[k].pop(self.hasard.randrange(len(self.armees[k])))
                     msg = ['Famine : un soldat a déserté à %s !' % donnees.COMTES[k].capitalize()]
                     break
         self.ressources[2] = max(self.ressources[2], 0)
@@ -781,7 +789,7 @@ class Conseil:
         return e.get(str(t), e.get('autre', 0))
 
     def tirer_type(self):
-        r = random.randrange(100)
+        r = self.hasard.randrange(100)
         return next(t for seuil, t, _ in self.t['ennemi']['tirage'] if r < seuil)
 
     def recruter_garnison(self, c, existante=(), points=None):
@@ -812,24 +820,24 @@ class Conseil:
         if (self.annee, self.semaine) <= (e['debut']['annee'], e['debut']['semaine']):
             self.tension += 1
             return msg
-        agressif = random.randrange(100) < e['agressif']
+        agressif = self.hasard.randrange(100) < e['agressif']
         visees = set()
         ordre = list(range(12))
-        random.shuffle(ordre)
+        self.hasard.shuffle(ordre)
         for src in ordre:
             if self.proprio[src] != 1 or not self.frontiere(src):
                 continue
             force = sum(self.poids('force', t) for t in self.garnisons[src])
             cibles = [j for j in self.voisins[src] if self.proprio[j] == 0]
-            random.shuffle(cibles)
+            self.hasard.shuffle(cibles)
             cible = cibles[0]
             defense = sum(self.poids('force', t) for t in self.armees[cible])
             k = e['facteur_attaque']
             ratio = 1.0 if agressif else force * k / (force * k + defense or 1)
             proba = max(e['proba_base'], e['proba_base'] * ratio + max(0, self.tension))
-            if force <= 0 or random.randrange(100) >= proba:
+            if force <= 0 or self.hasard.randrange(100) >= proba:
                 continue
-            budget = int(force * (random.randrange(5) + 3) / 10)
+            budget = int(force * (self.hasard.randrange(5) + 3) / 10)
             if cible in visees or budget <= e['budget_min']:
                 continue
             if self.annee == e['debut']['annee']:

@@ -93,3 +93,15 @@ le reste attend en réserve. Taille des garnisons : `ennemi.echelle` dans `vlad/
 - Mode xbr, suite : les tuiles de terrain passent par un agrandissement bicubique (Catmull-Rom) au lieu de xBR, plus efficace
   sur les textures bruitées ; la mini-carte est posée dans le cadre de pierre du panneau d'origine (BATTLE.ART, (0, 0xe60), en (16, 16)).
 - Mode xbr : filtre des tuiles séparé de celui des unités, touche T (nettes par défaut, EPX, bicubiques, xBR).
+
+## Simulation à pas fixe, hasard à graine, tests (2026-12-30)
+- La bataille avance par pas fixes de 1/20 s (20 ticks par seconde, comme l'original), quelle que soit la fluidité de
+  l'affichage : le résultat ne dépend plus de la vitesse du PC. L'affichage interpole les positions entre deux pas.
+  Si le PC rame, au plus 5 pas par image : le jeu ralentit au lieu de sauter des pas.
+- Tout le hasard passe par un générateur à graine (`Jeu.hasard`, `Conseil.hasard`, sauvegardé avec la partie) ;
+  chaque bataille tire sa graine du conseil. `--graine N` fixe la graine : mêmes ordres = même partie.
+- Bataille sans affichage : `lancer.bat --comte BRASOV --simuler 6000 --graine 1` joue une attaque générale (au plus
+  6 000 pas = 5 minutes de jeu) et affiche le résultat, le nombre de pas et une empreinte de l'état final.
+- `lancer.bat` trouve tout seul un Python avec pygame (celui du PATH, sinon Anaconda : `VLAD_CONDA`, par défaut `G:\Anaconda3`).
+- Tests automatiques (pytest, aucun fichier du jeu nécessaire) : `tester.bat`, ou `python -m pytest tests`.
+  Ils couvrent les chemins et zones, les dégâts, la vitesse, la reproductibilité et l'indépendance vis-à-vis des images/s.
