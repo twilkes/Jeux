@@ -142,6 +142,6 @@ def charger(source, carte, comte, cat_=None, liste=None):
     return res
 
 
-def degats_siege(st_degats):
+def degats_siege(st_degats, hasard=random):
     """Dégâts d'un tir de siège sur une tuile : 1 à 6 + dégâts de l'unité (code d'origine)."""
-    return random.randint(1, 6) + st_degats
+    return hasard.randint(1, 6) + st_degats

@@ -9,6 +9,8 @@ Commandes : clic gauche (ou rectangle) = sélection, clic droit = déplacer ou a
   L = mode de lissage, T = filtre des tuiles (mode xbr), Tab = comté suivant (bataille directe), Échap = retraite / quitter,
   F11 (ou Alt+Entrée) = plein écran lissé, M = mini-carte (clic : y aller, clic droit : y envoyer), F5 / F9 au conseil = sauvegarder / charger. Option --plein-ecran.
 Options : --lissage net|lisse|epx|xbr|hd   --hd <dossier du pack HD> (par défaut moteur/extrait/hd)
+  --graine N : hasard fixé (même graine + mêmes ordres = même partie)
+  --simuler N : bataille sans affichage (attaque générale), N pas de 1/20 s au plus ; affiche le résultat
 """
 import heapq, json, math, os, random, sys, threading
 import pygame
@@ -26,6 +28,8 @@ TRANSPARENT = 218
 ZOOMS = (0.5, 0.67, 1.0, 1.5, 2.0)  # molette : 0,5 = vue deux fois plus haute
 MAX_ARMEE = 40  # unités posées par camp sur le terrain ; le reste attend en réserve (choix du moteur, pour la fluidité)
 TICKS = 20  # ticks de jeu par seconde (hypothèse : la vitesse des tables est en pixels par tick)
+DT = 1 / TICKS  # la bataille avance par pas fixes de 1/20 s, quelle que soit la fluidité de l'affichage
+RATTRAPAGE = 5  # au plus 5 pas par image : si le PC rame, le jeu ralentit au lieu de sauter des pas
 ICI = os.path.dirname(os.path.abspath(__file__))
 NOMS = {0: 'Fantassin', 1: 'Archer', 3: 'Chevalier', 5: 'Bélier', 6: 'Catapulte', 7: 'Canon'}
 TIR = {1: 'Battle_05', 6: 'Battle_29', 7: 'Battle_02', 5: 'Battle_37'}  # sons d'attaque (code d'origine)
@@ -337,6 +341,17 @@ class Carte:
         self.bloque = bytearray(1 if v & batiments.BLOQUE else 0 for v in self.drapeaux)
         self._zones = None
 
+    @classmethod
+    def depuis_grille(cls, bloque=None, drapeaux=None, nom='TEST'):
+        """Carte sans fichier du jeu (tests) : grille de passage 256x256 donnée, terrain vide."""
+        c = cls.__new__(cls)
+        c.nom = nom
+        c.tuiles = [0] * (128 * 128)
+        c.drapeaux = list(drapeaux) if drapeaux is not None else [0] * 65536
+        c.bloque = bytearray(bloque) if bloque is not None else bytearray(65536)
+        c._zones = None
+        return c
+
     def poser_drapeau(self, cx, cy, v):
         if 0 <= cx < 256 and 0 <= cy < 256:
             self.drapeaux[cy * 256 + cx] = v
@@ -419,6 +434,7 @@ class Projectile:
         self.tx, self.ty = case_visee[0] * CASE + CASE / 2, case_visee[1] * CASE + CASE / 2
         self.vitesse = 260 if tireur.type == 1 else 200
         self.fini = False
+        self.avant = (self.x, self.y)  # position au pas précédent (affichage interpolé entre deux pas)
 
     def avancer(self, dt, jeu):
         dx, dy = self.tx - self.x, self.ty - self.y
@@ -448,11 +464,12 @@ class CibleMur:
 
 
 class Unite:
-    def __init__(self, type_, camp, cx, cy, st, niveau=0):
+    def __init__(self, type_, camp, cx, cy, st, niveau=0, hasard=random):
         self.niveau = niveau  # niveau d'armement du type (0 ou 1), indice type*2+niveau des tables
         self.type, self.camp = type_, camp
         self.x, self.y = cx * CASE, cy * CASE
-        self.direction = random.randrange(8)
+        self.direction = hasard.randrange(8)
+        self.avant = (self.x, self.y)  # position au pas précédent (affichage interpolé entre deux pas)
         self.anim, self.image = 0, 0.0
         self.chemin = []
         self.selection = False
@@ -548,15 +565,22 @@ class Unite:
         else:
             self.anim, self.image = 0, 0.0
 
-    def rect_ecran(self, gfx, camera):
+    def position(self, alpha=1.0):
+        """Position à afficher : entre le pas précédent (alpha 0) et le pas courant (alpha 1)."""
+        return self.avant[0] + (self.x - self.avant[0]) * alpha, self.avant[1] + (self.y - self.avant[1]) * alpha
+
+    def rect_ecran(self, gfx, camera, alpha=1.0):
         S = gfx.t['taille'][self.type]
         a = gfx.t['ancrage'][self.type]
-        return pygame.Rect(int(self.x) - a - camera[0], int(self.y) - a - camera[1], S, S)
+        x, y = self.position(alpha)
+        return pygame.Rect(int(x) - a - camera[0], int(y) - a - camera[1], S, S)
 
 
 class Jeu:
-    def __init__(self, source, comte, lissage=None, dossier_hd=None, plein_ecran=False):
+    def __init__(self, source, comte, lissage=None, dossier_hd=None, plein_ecran=False, graine=None):
         pygame.init()
+        self.hasard = random.Random(graine)  # tout le hasard de la partie (jamais le module random global)
+        self.retard, self.alpha, self.pas_joues = 0.0, 1.0, 0
         pygame.display.set_caption('Vlad Tepes Dracula - moteur libre (prototype)')
         self.plein_ecran = plein_ecran
         self.fenetre()
@@ -576,7 +600,7 @@ class Jeu:
         self.voir_minicarte = True  # touche M
         self.conseil, self.comte_bataille, self.origine, self.types_joueur = None, None, None, None
         if comte is None:  # partie complète : on commence au conseil
-            self.conseil = Conseil(source)
+            self.conseil = Conseil(source, self.hasard.randrange(1 << 31))
             self.mode = 'conseil'
         else:
             self.mode = 'bataille'
@@ -656,6 +680,9 @@ class Jeu:
         return bool(self.visible[(u.case[1] // 2) * 128 + u.case[0] // 2])
 
     def charger(self, nom, defense=False):
+        if self.conseil:  # chaque bataille tire sa graine du conseil : une partie sauvegardée se rejoue à l'identique
+            self.hasard = random.Random(self.conseil.hasard.randrange(1 << 31))
+        self.retard, self.alpha, self.pas_joues = 0.0, 1.0, 0
         self.carte = Carte(self.source, nom)
         c = donnees.COMTES.index(nom)
         if self.conseil:  # bâtiments tels que la partie les a laissés (constructions, dégâts des assauts précédents)
@@ -688,7 +715,7 @@ class Jeu:
         types = [t for t in types if self.gfx.valide(t, camp)]
         for t, c in zip(types, cases):
             niveau = self.conseil.niveaux.get(t, 0) if (self.conseil and camp == 0) else 0
-            self.unites.append(Unite(t, camp, *c, self.st, niveau))
+            self.unites.append(Unite(t, camp, *c, self.st, niveau, self.hasard))
         return types[len(cases):]
 
     def armee_joueur(self, centre):
@@ -703,7 +730,7 @@ class Jeu:
         self.armee_joueur(centre)
         ennemi = [t for t in (0, 0, 0, 0, 1, 1, 1, 3, 3) if self.gfx.valide(t, 1)]
         for t, c in zip(ennemi, self.cases_libres((centre[0] + 24, centre[1] - 4), len(ennemi), 2)):
-            self.unites.append(Unite(t, 1, *c, self.st))
+            self.unites.append(Unite(t, 1, *c, self.st, 0, self.hasard))
         self.camera[0] += 120
 
     def siege(self, fort):
@@ -745,7 +772,7 @@ class Jeu:
             garnison, camp = list(self.conseil.garnisons[self.comte_bataille]), 1
         else:
             garnison, camp = [0, 0, 0, 0, 3, 3, 1, 1] + [1] * len(tours), 1
-        random.shuffle(garnison)
+        self.hasard.shuffle(garnison)
         archers = [t for t in garnison if t == 1][:len(tours)]
         reste = [t for t in garnison if t != 1] + [1] * (garnison.count(1) - len(archers))
         reste = [t for t in reste if t not in (5,)] + [t for t in reste if t == 5]  # les béliers restent en réserve d'abord
@@ -850,7 +877,7 @@ class Jeu:
 
     def endommager(self, attaquant, mur):
         """Coup d'arme de siège sur une tuile de bâtiment (FUN_00410eb0)."""
-        d = batiments.degats_siege(stat(self.st, 'degats', attaquant.type, attaquant.niveau))
+        d = batiments.degats_siege(stat(self.st, 'degats', attaquant.type, attaquant.niveau), self.hasard)
         detruites = mur.bat.endommager(self.carte, mur.dx, mur.dy, d)
         x, y = mur.x, mur.y
         if detruites:
@@ -887,7 +914,7 @@ class Jeu:
     def degats(self, attaquant, victime):
         if victime.mort:
             return
-        dmg = stat(self.st, 'degats', attaquant.type, attaquant.niveau) + random.randint(1, 10)
+        dmg = stat(self.st, 'degats', attaquant.type, attaquant.niveau) + self.hasard.randint(1, 10)
         dmg -= stat(self.st, 'armure', victime.type, victime.niveau)
         if dmg > 0:
             victime.pv -= dmg
@@ -907,8 +934,8 @@ class Jeu:
             return
         # tir : précision = % de toucher la case visée, sinon ±1 case (code d'origine)
         case = c.case
-        if random.randrange(100) >= stat(self.st, 'precision', u.type, u.niveau):
-            case = (case[0] + random.randint(-1, 1), case[1] + random.randint(-1, 1))
+        if self.hasard.randrange(100) >= stat(self.st, 'precision', u.type, u.niveau):
+            case = (case[0] + self.hasard.randint(-1, 1), case[1] + self.hasard.randint(-1, 1))
         if u.type == 5:
             if isinstance(c, CibleMur):
                 self.endommager(u, c)
@@ -941,8 +968,8 @@ class Jeu:
             if u.mort or u.cible is not None or u.chemin or u.attente > 0:
                 continue
             vue = stat(self.st, 'vue', u.type, u.niveau) * 2 + (6 if self.carte.sur_tour(u.case) else 2)  # bonus des tours
-            proches = [(u.distance(v), id(v), v) for v in self.unites
-                       if v.camp != u.camp and not v.mort and u.distance(v) <= vue]
+            proches = [(d, i, v) for i, v, d in ((i, v, u.distance(v)) for i, v in enumerate(self.unites)
+                                                  if v.camp != u.camp and not v.mort) if d <= vue]
             if self.defense and u.camp == 1 and (u.type in (5, 6, 7) or not proches):
                 cible = self.cible_assaillant(u)  # les assaillants vont au fort : armes de siège sur la porte
                 if cible is not None:
@@ -1071,7 +1098,6 @@ class Jeu:
         def P(x, y):  # coordonnées du monde -> pixels de la fenêtre
             return int((x - cam[0]) * Z), int((y - cam[1]) * Z)
 
-        T = TUILE * Z
         tx0, ty0 = cam[0] // TUILE, cam[1] // TUILE
         nl, nh = int(l // TUILE) + 2, int(h // TUILE) + 2
         for ty in range(ty0, min(ty0 + nh, 128)):
@@ -1092,17 +1118,19 @@ class Jeu:
             src = g.rect(u.type, u.anim, u.camp, int(u.image), u.direction)
             if src is None or src.y < Y_SPRITES:
                 continue
-            r1 = u.rect_ecran(g, cam)
+            r1 = u.rect_ecran(g, cam, self.alpha)
             E.blit(*dans(g.morceau('s', tuple(src), Z), (r1.x * Z, r1.y * Z)))
             if not u.mort and (u.selection or u.pv < u.pv_max):
                 reperes.append((u, r1))  # cercle de sélection et barre de vie : dessinés après l'agrandissement, nets
         for p in self.projectiles:
+            px = p.avant[0] + (p.x - p.avant[0]) * self.alpha
+            py = p.avant[1] + (p.y - p.avant[1]) * self.alpha
             if p.tireur.type == 1:
-                d = math.hypot(p.tx - p.x, p.ty - p.y) or 1
-                pygame.draw.line(E, COULEUR_PROJ[1], P(p.x, p.y),
-                                 P(p.x - (p.tx - p.x) / d * 7, p.y - (p.ty - p.y) / d * 7), 2 * Z)
+                d = math.hypot(p.tx - px, p.ty - py) or 1
+                pygame.draw.line(E, COULEUR_PROJ[1], P(px, py),
+                                 P(px - (p.tx - px) / d * 7, py - (p.ty - py) / d * 7), 2 * Z)
             else:
-                pygame.draw.circle(E, COULEUR_PROJ.get(p.tireur.type, (0, 0, 0)), P(p.x, p.y), 3 * Z)
+                pygame.draw.circle(E, COULEUR_PROJ.get(p.tireur.type, (0, 0, 0)), P(px, py), 3 * Z)
         if self.voir_brouillard and self.brouillard is not None:  # brouillard de guerre : noir = inconnu, voilé = déjà vu
             # une valeur d'opacité par tuile (1 tuile de marge), puis agrandissement lissé : bords du brouillard adoucis
             x0, y0 = max(0, tx0 - 1), max(0, ty0 - 1)
@@ -1337,19 +1365,39 @@ class Jeu:
         return True
 
     def mettre_a_jour(self, dt):
+        """Une image : défilement au temps réel, puis autant de pas fixes de 1/20 s que le temps écoulé en demande."""
         self.defiler(dt)
-        self.revele -= dt
+        self.retard += dt
+        n = 0
+        while self.retard >= DT - 1e-9 and n < RATTRAPAGE:  # 1e-9 : arrondis des flottants (3 x 1/60 = 1/20)
+            self.pas()
+            self.retard -= DT
+            n += 1
+        if n == RATTRAPAGE:
+            self.retard = min(self.retard, DT)  # PC trop lent : on ralentit plutôt que d'accumuler du retard
+        self.alpha = max(0.0, min(1.0, self.retard / DT))
+        if self.sons.actif and self.sons.pistes and not pygame.mixer.music.get_busy():
+            self.sons.musique()
+
+    def pas(self):
+        """Un pas de bataille (1/20 s) : ne dépend ni de l'affichage ni de la vitesse du PC."""
+        self.pas_joues += 1
+        for u in self.unites:
+            u.avant = (u.x, u.y)
+        for p in self.projectiles:
+            p.avant = (p.x, p.y)
+        self.revele -= DT
         if self.revele <= 0:
             self.revele = 0.2
             self.reveler()
         self.ia()
         for u in self.unites:
-            u.avancer(dt, self)
+            u.avancer(DT, self)
         for p in self.projectiles:
-            p.avancer(dt, self)
+            p.avancer(DT, self)
         self.projectiles = [p for p in self.projectiles if not p.fini]
         for e in self.effets:
-            e[2] += dt * 12
+            e[2] += DT * 12
         self.effets = [e for e in self.effets if e[2] < 8]
         vivants = [sum(1 for u in self.unites if u.camp == c and not u.mort) for c in (0, 1)]
         if not self.message:
@@ -1357,8 +1405,29 @@ class Jeu:
                 self.message = 'Victoire !'
             elif vivants[0] == 0:
                 self.message = 'Défaite...'
-        if self.sons.actif and self.sons.pistes and not pygame.mixer.music.get_busy():
-            self.sons.musique()
+
+    def attaque_generale(self):
+        """Toutes les unités du joueur attaquent le premier ennemi (modes --test et --simuler)."""
+        ennemis = [u for u in self.unites if u.camp == 1]
+        for u in self.unites:
+            if u.camp == 0 and ennemis:
+                u.cible = ennemis[0]
+
+    def simuler(self, pas_max):
+        """Joue la bataille sans rien afficher jusqu'à la fin (ou pas_max pas) ; renvoie un bilan."""
+        while not self.message and self.pas_joues < pas_max:
+            self.pas()
+        return {'resultat': self.message or 'inachevée', 'pas': self.pas_joues,
+                'vivants': [sum(1 for u in self.unites if u.camp == c and not u.mort) for c in (0, 1)],
+                'empreinte': self.empreinte()}
+
+    def empreinte(self):
+        """Résumé de l'état de la bataille : deux parties identiques ont la même empreinte."""
+        import hashlib
+        h = hashlib.sha1()
+        for u in self.unites:
+            h.update(('%d %d %.3f %.3f %.3f %d;' % (u.type, u.camp, u.x, u.y, u.pv, u.mort)).encode())
+        return h.hexdigest()[:12]
 
     def boucle(self, capture=None, images_max=None):
         horloge = pygame.time.Clock()
@@ -1405,7 +1474,7 @@ class Jeu:
                 img = self.ecran if taille == self.ecran.get_size() else pygame.transform.smoothscale(self.ecran, taille)
                 self.affichage.blit(img, (int(ox), int(oy)))
             else:
-                self.mettre_a_jour(min(dt, 0.1))
+                self.mettre_a_jour(min(dt, 0.25))
                 self.dessiner()
             pygame.display.flip()
             n += 1
@@ -1420,21 +1489,33 @@ def main(args=None):
     if not args or args[0].startswith('-'):
         print(__doc__)
         return 1
+
+    def option(nom, defaut=None):
+        return args[args.index(nom) + 1] if nom in args else defaut
+
     comte = None  # sans --comte : partie complète, en commençant par le conseil
     if '--comte' in args:
-        comte = args[args.index('--comte') + 1].upper()
-    elif '--test' in args:
+        comte = option('--comte').upper()
+    elif '--test' in args or '--simuler' in args:
         comte = 'BRASOV'
-    lissage = args[args.index('--lissage') + 1] if '--lissage' in args else None
-    hd = args[args.index('--hd') + 1] if '--hd' in args else os.path.join(os.path.dirname(ICI), 'extrait', 'hd')
-    jeu = Jeu(donnees.Source(args[0]), comte, lissage, hd, '--plein-ecran' in args)
-    if '--test' in args:  # mode automatique : attaque générale puis capture d'écran
-        sortie = args[args.index('--test') + 1]
-        images = int(args[args.index('--images') + 1]) if '--images' in args else 150
-        ennemis = [u for u in jeu.unites if u.camp == 1]
-        for u in jeu.unites:
-            if u.camp == 0:
-                u.cible = ennemis[0]
+    graine = int(option('--graine')) if '--graine' in args else None
+    lissage = option('--lissage')
+    if '--simuler' in args:  # pas de fenêtre ni de son : seule la logique tourne
+        os.environ['SDL_VIDEODRIVER'] = 'dummy'
+        os.environ['SDL_AUDIODRIVER'] = 'dummy'
+        lissage = 'net'
+    hd = option('--hd', os.path.join(os.path.dirname(ICI), 'extrait', 'hd'))
+    jeu = Jeu(donnees.Source(args[0]), comte, lissage, hd, '--plein-ecran' in args, graine)
+    if '--simuler' in args:
+        jeu.attaque_generale()
+        bilan = jeu.simuler(int(option('--simuler')))
+        print('%s en %d pas (%.1f s de jeu) ; vivants joueur/ennemi : %d/%d ; empreinte %s' % (
+            bilan['resultat'], bilan['pas'], bilan['pas'] * DT, bilan['vivants'][0], bilan['vivants'][1],
+            bilan['empreinte']))
+    elif '--test' in args:  # mode automatique : attaque générale puis capture d'écran
+        sortie = option('--test')
+        images = int(option('--images', 150))
+        jeu.attaque_generale()
         jeu.boucle(images_max=images)
         vivants = [u for u in jeu.unites if not u.mort] or jeu.unites
         u = max(vivants, key=lambda u: sum(1 for v in vivants if abs(v.x - u.x) + abs(v.y - u.y) < 200))
