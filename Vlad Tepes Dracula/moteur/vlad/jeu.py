@@ -988,13 +988,26 @@ class Jeu:
         if f is not None and f.camp != defenseur:
             f = None  # le fort n'est pas celui du camp attaqué : rien à enfoncer
         if u.type in (5, 6, 7) and f is not None:
+            zone = self.carte.zone(u.case)
+            defenseurs = [v for v in self.unites if v.camp == defenseur and not v.mort]
+            hors_d_atteinte = [v for v in defenseurs if self.carte.zone(v.case) != zone]
             tuiles = [t for t in f.portes if f.pv.get(t, 0) > 0]
-            if not tuiles and not any(self.carte.zone(v.case) == self.carte.zone(u.case)
-                                      for v in self.unites if v.camp == defenseur and not v.mort):
+            if not tuiles and len(hors_d_atteinte) == len(defenseurs):
                 tuiles = [t for t, p in f.pv.items() if p > 0]  # porte tombée mais défenseurs encore hors d'atteinte
-            if tuiles:
-                tx, ty = min(tuiles, key=lambda t: abs(2 * (f.X + t[0]) - u.case[0]) + abs(2 * (f.Y + t[1]) - u.case[1]))
-                return CibleMur(f, tx, ty)
+            if hors_d_atteinte and not any(f.pv.get(t, 0) > 0 for t in f.portes):
+                # défenseurs perchés (archers sur les tours) : on abat les murs sous eux, les plus proches d'abord
+                def ecart(t):
+                    return min(max(abs(2 * (f.X + t[0]) - v.case[0]), abs(2 * (f.Y + t[1]) - v.case[1]))
+                               for v in hors_d_atteinte)
+            else:
+                def ecart(t):
+                    return abs(2 * (f.X + t[0]) - u.case[0]) + abs(2 * (f.Y + t[1]) - u.case[1])
+            portee = max(1, stat(self.st, 'portee', u.type, u.niveau) * 2)
+            for t in sorted(tuiles, key=ecart)[:12]:  # la première tuile qu'on peut réellement approcher
+                mur = CibleMur(f, *t)
+                mur.repli = True  # pas de recherche de tuile voisine : on passe simplement à la suivante
+                if self.approche(u, mur, max(1, portee - 1)) is not None:
+                    return mur
         vivants = [v for v in self.unites if v.camp == defenseur and not v.mort]
         # d'abord les défenseurs qu'on peut rejoindre (pas l'archer perché sur une tour : l'assaillant resterait planté)
         zone = self.carte.zone(u.case)

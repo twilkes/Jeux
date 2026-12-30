@@ -107,3 +107,24 @@ def test_attaque_generale_ignore_l_ennemi_inaccessible(bataille):
     enferme, libre = j.unites[3], j.unites[4]
     assert libre.mort
     assert not enferme.mort  # inaccessible au corps à corps : la bataille reste inachevée, sans blocage
+
+
+class FauxFort:
+    """Fort minimal : deux tuiles de mur, porte déjà tombée (assez pour choisir une cible de siège)."""
+    def __init__(self):
+        self.X, self.Y, self.camp = 50, 50, 1
+        self.portes = []
+        self.pv = {(0, 0): 255, (5, 0): 255}
+
+
+def test_engins_visent_la_tour_occupee(bataille):
+    """Il ne reste qu'un archer perché hors d'atteinte : la catapulte vise le mur sous lui, pas le plus proche d'elle."""
+    bloque = bytearray(65536)
+    for x in range(109, 114):
+        for y in range(99, 104):
+            if x in (109, 113) or y in (99, 103):
+                bloque[y * 256 + x] = 1
+    j = bataille([(6, 96, 112)], [(1, 111, 101)], carte=J.Carte.depuis_grille(bloque))
+    j.fort = FauxFort()
+    cible = j.cible_assaillant(j.unites[0])
+    assert isinstance(cible, J.CibleMur) and (cible.dx, cible.dy) == (5, 0)
